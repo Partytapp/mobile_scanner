@@ -2,8 +2,10 @@ package dev.steenbakker.mobile_scanner
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Point
 import android.media.Image
+import android.os.Looper
 import android.util.Size
 import android.view.Surface
 import androidx.camera.core.Camera
@@ -16,17 +18,19 @@ import androidx.camera.core.SurfaceRequest
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.lifecycle.LifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.android.gms.tasks.OnCanceledListener
-import com.google.android.gms.tasks.OnFailureListener
-import com.google.android.gms.tasks.OnSuccessListener
 import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.common.sdkinternal.MlKitContext
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import dev.steenbakker.mobile_scanner.objects.DetectionSpeed
 import io.flutter.view.TextureRegistry
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -36,6 +40,8 @@ import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /*
@@ -67,6 +73,8 @@ internal class MobileScannerTest {
         cameraProviderFactory: (Context) -> ListenableFuture<ProcessCameraProvider> = {
             throw AssertionError("The camera provider was not expected to be requested")
         },
+        onDetect: MobileScannerCallback = { _, _, _, _ -> },
+        onError: (String) -> Unit = {},
         inputImageFactory: (Image, Int) -> InputImage = { _, _ ->
             Mockito.mock(InputImage::class.java)
         },
@@ -74,8 +82,8 @@ internal class MobileScannerTest {
         return MobileScanner(
             activity,
             textureRegistry,
-            { _: List<Map<String, Any?>>, _: ByteArray?, _: Int?, _: Int? -> },
-            { _: String -> },
+            onDetect,
+            onError,
             deviceOrientationListener,
             { _: BarcodeScannerOptions? -> barcodeScanner },
             inputImageFactory,
@@ -135,6 +143,62 @@ internal class MobileScannerTest {
         Point(250, 250),
         Point(150, 250),
     )
+
+    private fun analyzeUntilFrameClosed(mobileScanner: MobileScanner, imageProxy: ImageProxy) {
+        val closed = CountDownLatch(1)
+        Mockito.doAnswer {
+            closed.countDown()
+            null
+        }.`when`(imageProxy).close()
+
+        mobileScanner.captureOutput.analyze(imageProxy)
+
+        // The continuation runs on Dispatchers.Default; task listeners use the main looper.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (closed.count > 0 && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            closed.await(10, TimeUnit.MILLISECONDS)
+        }
+
+        assertTrue("Barcode processing did not release its frame", closed.count == 0L)
+        Mockito.verify(imageProxy, Mockito.times(1)).close()
+    }
+
+    private fun assertInvertedFallbackReleasesFrame(fallbackTask: Task<List<Barcode>>) {
+        // The mocked scanner skips ML Kit initialization, which fromBitmap requires.
+        MlKitContext.initializeIfNeeded(RuntimeEnvironment.getApplication())
+        val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
+        val inputImage = Mockito.mock(InputImage::class.java)
+        val errors = mutableListOf<String>()
+        val detections = mutableListOf<List<Map<String, Any?>>>()
+        val mobileScanner = createMobileScanner(
+            barcodeScanner,
+            onDetect = { barcodes, _, _, _ -> detections.add(barcodes) },
+            onError = { errors.add(it) },
+        ) { _, _ -> inputImage }
+        val imageProxy = createImage(2, 2)
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+
+        Mockito.`when`(imageProxy.image).thenReturn(Mockito.mock(Image::class.java))
+        Mockito.`when`(imageProxy.toBitmap()).thenReturn(bitmap)
+        Mockito.`when`(barcodeScanner.process(Mockito.any(InputImage::class.java)))
+            .thenReturn(Tasks.forResult(emptyList()), fallbackTask)
+
+        analyzeUntilFrameClosed(mobileScanner, imageProxy)
+
+        val processedImages = ArgumentCaptor.forClass(InputImage::class.java)
+        Mockito.verify(barcodeScanner, Mockito.times(2).description("Scanner errors: $errors")).process(processedImages.capture())
+        Mockito.verify(imageProxy, Mockito.times(1)).toBitmap()
+        assertTrue(bitmap.isRecycled)
+        assertTrue(processedImages.allValues[1].bitmapInternal!!.isRecycled)
+        if (fallbackTask.isSuccessful) {
+            assertTrue("Unexpected scanner errors: $errors", errors.isEmpty())
+            assertEquals(if (fallbackTask.result.isEmpty()) 0 else 1, detections.size)
+        } else {
+            assertTrue(detections.isEmpty())
+            assertEquals(if (fallbackTask.isCanceled) 0 else 1, errors.size)
+        }
+    }
 
     @Test
     fun isBarcodeInScanWindow_canHandleNaNValues() {
@@ -218,8 +282,6 @@ internal class MobileScannerTest {
     @Test
     fun captureOutput_closesImageProxyWhenBarcodeProcessingFails() {
         val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
-        @Suppress("UNCHECKED_CAST")
-        val processingTask = Mockito.mock(Task::class.java) as Task<List<Barcode>>
         val inputImage = Mockito.mock(InputImage::class.java)
         val mobileScanner = createMobileScanner(barcodeScanner) { _, _ -> inputImage }
         val imageProxy = Mockito.mock(ImageProxy::class.java)
@@ -228,52 +290,22 @@ internal class MobileScannerTest {
         Mockito.`when`(imageProxy.image).thenReturn(Mockito.mock(Image::class.java))
         Mockito.`when`(imageProxy.imageInfo).thenReturn(imageInfo)
         Mockito.`when`(imageInfo.rotationDegrees).thenReturn(0)
-        Mockito.`when`(barcodeScanner.process(inputImage)).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnSuccessListener(Mockito.any())).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnFailureListener(Mockito.any())).thenReturn(processingTask)
+        Mockito.`when`(barcodeScanner.process(inputImage))
+            .thenReturn(Tasks.forException(IllegalStateException("ML Kit failure")))
 
-        mobileScanner.captureOutput.analyze(imageProxy)
+        analyzeUntilFrameClosed(mobileScanner, imageProxy)
 
-        val failureListener = ArgumentCaptor.forClass(OnFailureListener::class.java)
-        Mockito.verify(processingTask).addOnFailureListener(failureListener.capture())
-        failureListener.value.onFailure(IllegalStateException("ML Kit failure"))
-
-        Mockito.verify(imageProxy, Mockito.times(1)).close()
+        Mockito.verify(imageProxy, Mockito.never()).toBitmap()
     }
 
     @Test
     fun captureOutput_closesImageProxyWhenNoBarcodeIsDetected() {
-        val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
-        @Suppress("UNCHECKED_CAST")
-        val processingTask = Mockito.mock(Task::class.java) as Task<List<Barcode>>
-        val inputImage = Mockito.mock(InputImage::class.java)
-        val mobileScanner = createMobileScanner(barcodeScanner) { _, _ -> inputImage }
-        val imageProxy = Mockito.mock(ImageProxy::class.java)
-        val imageInfo = Mockito.mock(ImageInfo::class.java)
-
-        Mockito.`when`(imageProxy.image).thenReturn(Mockito.mock(Image::class.java))
-        Mockito.`when`(imageProxy.imageInfo).thenReturn(imageInfo)
-        Mockito.`when`(imageInfo.rotationDegrees).thenReturn(0)
-        Mockito.`when`(barcodeScanner.process(inputImage)).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnSuccessListener(Mockito.any())).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnFailureListener(Mockito.any())).thenReturn(processingTask)
-
-        mobileScanner.captureOutput.analyze(imageProxy)
-
-        @Suppress("UNCHECKED_CAST")
-        val successListener = ArgumentCaptor.forClass(OnSuccessListener::class.java)
-            as ArgumentCaptor<OnSuccessListener<List<Barcode>>>
-        Mockito.verify(processingTask).addOnSuccessListener(successListener.capture())
-        successListener.value.onSuccess(emptyList())
-
-        Mockito.verify(imageProxy, Mockito.times(1)).close()
+        assertInvertedFallbackReleasesFrame(Tasks.forResult(emptyList()))
     }
 
     @Test
     fun captureOutput_closesImageProxyWhenBarcodeProcessingIsCanceled() {
         val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
-        @Suppress("UNCHECKED_CAST")
-        val processingTask = Mockito.mock(Task::class.java) as Task<List<Barcode>>
         val inputImage = Mockito.mock(InputImage::class.java)
         val mobileScanner = createMobileScanner(barcodeScanner) { _, _ -> inputImage }
         val imageProxy = Mockito.mock(ImageProxy::class.java)
@@ -282,18 +314,53 @@ internal class MobileScannerTest {
         Mockito.`when`(imageProxy.image).thenReturn(Mockito.mock(Image::class.java))
         Mockito.`when`(imageProxy.imageInfo).thenReturn(imageInfo)
         Mockito.`when`(imageInfo.rotationDegrees).thenReturn(0)
-        Mockito.`when`(barcodeScanner.process(inputImage)).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnSuccessListener(Mockito.any())).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnFailureListener(Mockito.any())).thenReturn(processingTask)
-        Mockito.`when`(processingTask.addOnCanceledListener(Mockito.any())).thenReturn(processingTask)
+        Mockito.`when`(barcodeScanner.process(inputImage)).thenReturn(Tasks.forCanceled())
 
-        mobileScanner.captureOutput.analyze(imageProxy)
+        analyzeUntilFrameClosed(mobileScanner, imageProxy)
 
-        val canceledListener = ArgumentCaptor.forClass(OnCanceledListener::class.java)
-        Mockito.verify(processingTask).addOnCanceledListener(canceledListener.capture())
-        canceledListener.value.onCanceled()
+        Mockito.verify(imageProxy, Mockito.never()).toBitmap()
+    }
 
-        Mockito.verify(imageProxy, Mockito.times(1)).close()
+    @Test
+    fun captureOutput_skipsBitmapConversionWhenOriginalFrameContainsBarcode() {
+        val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
+        val inputImage = Mockito.mock(InputImage::class.java)
+        val errors = mutableListOf<String>()
+        val detections = mutableListOf<List<Map<String, Any?>>>()
+        val mobileScanner = createMobileScanner(
+            barcodeScanner,
+            onDetect = { barcodes, _, _, _ -> detections.add(barcodes) },
+            onError = { errors.add(it) },
+        ) { _, _ -> inputImage }
+        val imageProxy = createImage(2, 2)
+        val barcode = createBarcodeInCenter()
+
+        Mockito.`when`(barcode.rawValue).thenReturn("normal-code")
+        Mockito.`when`(imageProxy.image).thenReturn(Mockito.mock(Image::class.java))
+        Mockito.`when`(barcodeScanner.process(inputImage))
+            .thenReturn(Tasks.forResult(listOf(barcode)))
+
+        analyzeUntilFrameClosed(mobileScanner, imageProxy)
+
+        Mockito.verify(barcodeScanner, Mockito.times(1)).process(inputImage)
+        Mockito.verify(imageProxy, Mockito.never()).toBitmap()
+        assertTrue("Unexpected scanner errors: $errors", errors.isEmpty())
+        assertEquals("normal-code", detections.single().single()["rawValue"])
+    }
+
+    @Test
+    fun captureOutput_closesImageProxyWhenInvertedFrameContainsBarcode() {
+        assertInvertedFallbackReleasesFrame(Tasks.forResult(listOf(createBarcodeInCenter())))
+    }
+
+    @Test
+    fun captureOutput_closesImageProxyWhenInvertedProcessingFails() {
+        assertInvertedFallbackReleasesFrame(Tasks.forException(IllegalStateException("Inverted ML Kit failure")))
+    }
+
+    @Test
+    fun captureOutput_closesImageProxyWhenInvertedProcessingIsCanceled() {
+        assertInvertedFallbackReleasesFrame(Tasks.forCanceled())
     }
 
     @Test

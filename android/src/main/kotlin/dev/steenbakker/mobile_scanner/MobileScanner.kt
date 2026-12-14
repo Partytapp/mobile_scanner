@@ -36,6 +36,7 @@ import androidx.camera.lifecycle.ExperimentalCameraProviderConfiguration
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.android.gms.tasks.Tasks
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -51,6 +52,7 @@ import dev.steenbakker.mobile_scanner.utils.serialize
 import io.flutter.view.TextureRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -193,7 +195,20 @@ class MobileScanner(
         }
 
         try {
-            barcodeScanner.process(inputImage).addOnSuccessListener { barcodes ->
+            barcodeScanner.process(inputImage).onSuccessTask(Dispatchers.Default.asExecutor()) { barcodes ->
+                if (barcodes.isNotEmpty() || invertedBitmap != null) {
+                    Tasks.forResult(barcodes)
+                } else {
+                    // Retry the same frame with reversed polarity without restarting the camera.
+                    val bitmap = imageProxy.toBitmap()
+                    try {
+                        invertedBitmap = invertBitmapColors(bitmap)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    barcodeScanner.process(InputImage.fromBitmap(invertedBitmap, imageProxy.imageInfo.rotationDegrees))
+                }
+            }.addOnSuccessListener { barcodes ->
                 try {
                     if (detectionSpeed == DetectionSpeed.NO_DUPLICATES) {
                         val newScannedBarcodes = barcodes.mapNotNull {
@@ -255,7 +270,7 @@ class MobileScanner(
                             outputBitmap = rotateBitmap(baseBitmap, camera?.cameraInfo?.sensorRotationDegrees ?: 90)
 
                             // Revert inverted image colors for the returned image (MLKit already scanned the inverted version)
-                            if (invertImage) {
+                            if (invertedBitmap != null) {
                                 val revertedBitmap = invertBitmapColors(outputBitmap)
                                 outputBitmap.recycle()
                                 outputBitmap = revertedBitmap

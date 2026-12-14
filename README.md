@@ -299,6 +299,12 @@ MobileScanner(
 );
 ```
 
+#### Inverted barcodes on Android
+
+Android camera scanning first analyzes the original frame. When no barcodes are found, it automatically retries an inverted copy of the same frame without restarting the camera or requiring a color-mode control. Normal detections skip the bitmap conversion and second analysis; unreadable frames incur this extra processing cost.
+
+The explicit `invertImage: true` option scans only the inverted frame. Images returned through `returnImage` retain their original colors. Static-image analysis and other platforms keep their existing behavior.
+
 #### Switching lens types
 
 On devices with multiple cameras (normal, wide, zoom), you can switch between lens types:
