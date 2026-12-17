@@ -99,6 +99,7 @@ class MobileScanner(
     private var detectionSpeed: DetectionSpeed = DetectionSpeed.NO_DUPLICATES
     private var detectionTimeout: Long = 250
     private var returnImage = false
+    private var reportEmptyFrames = false
     private var isPaused = false
 
     // Bumped by every start and release, so a start whose camera provider arrives after a stop,
@@ -238,14 +239,14 @@ class MobileScanner(
                         }
                     }
 
-                    if (barcodeMap.isEmpty()) {
+                    if (barcodeMap.isEmpty() && !reportEmptyFrames) {
                         releaseFrame()
                         return@addOnSuccessListener
                     }
 
                     val portrait = (camera?.cameraInfo?.sensorRotationDegrees ?: 0) % 180 == 0
 
-                    if (!returnImage) {
+                    if (!returnImage || barcodeMap.isEmpty()) {
                         try {
                             mobileScannerCallback(
                                 barcodeMap,
@@ -450,11 +451,13 @@ class MobileScanner(
         cameraResolutionWanted: Size?,
         invertImage: Boolean,
         initialZoom: Double?,
+        reportEmptyFrames: Boolean = false,
     ) {
         this.detectionSpeed = detectionSpeed
         this.detectionTimeout = detectionTimeout
         this.torchStateCallback = torchStateCallback
         this.returnImage = returnImage
+        this.reportEmptyFrames = reportEmptyFrames
         this.invertImage = invertImage
 
         

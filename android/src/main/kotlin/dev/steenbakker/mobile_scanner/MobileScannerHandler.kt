@@ -251,7 +251,8 @@ class MobileScannerHandler(
             timeout.toLong(),
             cameraResolution,
             invertImage,
-            initialZoom
+            initialZoom,
+            reportEmptyFrames = call.argument<Boolean>("reportEmptyFrames") ?: false
         )
     }
 

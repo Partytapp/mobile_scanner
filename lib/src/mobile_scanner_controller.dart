@@ -34,6 +34,7 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
     this.facing = CameraFacing.back,
     this.formats = const <BarcodeFormat>[],
     this.returnImage = false,
+    this.reportEmptyFrames = false,
     this.torchEnabled = false,
     this.autoTorch = false,
     this.invertImage = false,
@@ -112,6 +113,12 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
   ///
   /// Defaults to false, and is only supported on iOS, MacOS and Android.
   final bool returnImage;
+
+  /// Emit a capture with no barcodes after a successful scan with no matches.
+  ///
+  /// Only available with [DetectionSpeed.normal] on Android, iOS and macOS.
+  /// Empty captures carry no image bytes, even when [returnImage] is enabled.
+  final bool reportEmptyFrames;
 
   /// Analyze only inverted camera frames on Android.
   ///
@@ -580,6 +587,7 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
       detectionTimeoutMs: detectionTimeoutMs,
       formats: formats,
       returnImage: returnImage,
+      reportEmptyFrames: reportEmptyFrames,
       torchEnabled: torchEnabled,
       autoTorch: autoTorch,
       invertImage: invertImage,

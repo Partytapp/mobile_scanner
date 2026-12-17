@@ -299,6 +299,12 @@ MobileScanner(
 );
 ```
 
+#### Empty camera frames
+
+On Android, iOS and macOS, set `reportEmptyFrames: true` on a `MobileScannerController` using `DetectionSpeed.normal` to receive empty captures. Check `capture.barcodes.isEmpty` before accessing the first barcode. Reporting is off by default.
+
+An empty capture means a camera frame was analyzed successfully and no barcode was decoded in the scan area. It carries no image bytes. Android completes the inverted fallback before reporting an empty capture. A skipped frame, a scanner error or a pause is not an empty capture. Poor focus or lighting can also prevent decoding.
+
 #### Inverted barcodes on Android
 
 Android camera scanning first analyzes the original frame. When no barcodes are found, it automatically retries an inverted copy of the same frame without restarting the camera or requiring a color-mode control. Normal detections skip the bitmap conversion and second analysis; unreadable frames incur this extra processing cost.

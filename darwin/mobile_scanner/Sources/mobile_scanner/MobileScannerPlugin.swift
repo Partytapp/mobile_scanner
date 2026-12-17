@@ -36,6 +36,7 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
     /// Whether to return the input image with the barcode event.
     /// This is static to avoid accessing `self` in the `VNDetectBarcodesRequest` callback.
     private static var returnImage: Bool = false
+    private var reportEmptyFrames = false
 
     /// The dispatch queue that will process ``captureOutput(_:didOutput:from:)`` calls.
     ///
@@ -309,7 +310,7 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                             return
                         }
 
-                        if results.isEmpty {
+                        if results.isEmpty && self?.reportEmptyFrames != true {
                             return
                         }
 
@@ -319,7 +320,7 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                         
                         var bytes: FlutterStandardTypedData? = nil
                         
-                        if MobileScannerPlugin.returnImage,
+                        if !barcodes.isEmpty, MobileScannerPlugin.returnImage,
                            let imageBytes = currentImage.jpegData(compressionQuality: 0.8) {
                             bytes = FlutterStandardTypedData(bytes: imageBytes)
                         }
@@ -495,6 +496,7 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         }()
         symbologies = argReader.toSymbology()
         MobileScannerPlugin.returnImage = argReader.bool(key: "returnImage") ?? false
+        reportEmptyFrames = argReader.bool(key: "reportEmptyFrames") ?? false
 
         timeoutSeconds = Double(timeoutMs) / 1000.0
         detectionSpeed = DetectionSpeed(rawValue: speed)!

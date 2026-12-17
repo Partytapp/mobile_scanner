@@ -21,6 +21,7 @@ class StartOptions {
     required this.autoZoom,
     required this.initialZoom,
     this.autoTorch = false,
+    this.reportEmptyFrames = false,
   });
 
   /// The direction for the camera.
@@ -53,6 +54,9 @@ class StartOptions {
 
   /// Whether the detected barcodes should provide their image data.
   final bool returnImage;
+
+  /// Whether normal-speed scans may emit an empty barcode list.
+  final bool reportEmptyFrames;
 
   /// Whether the torch should be turned on when the scanner starts.
   final bool torchEnabled;
@@ -87,6 +91,8 @@ class StartOptions {
       if (formats.isNotEmpty)
         'formats': formats.map((f) => f.rawValue).toList(),
       'returnImage': returnImage,
+      if (reportEmptyFrames && detectionSpeed == DetectionSpeed.normal)
+        'reportEmptyFrames': true,
       'speed': detectionSpeed.rawValue,
       'timeout': detectionTimeoutMs,
       'torch': torchEnabled,

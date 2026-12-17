@@ -39,6 +39,29 @@ void main() {
       });
     });
 
+    test('empty frames require an explicit request and normal speed', () {
+      for (final speed in DetectionSpeed.values) {
+        final options = StartOptions(
+          cameraDirection: CameraFacing.back,
+          cameraLensType: CameraLensType.any,
+          cameraResolution: null,
+          detectionSpeed: speed,
+          detectionTimeoutMs: 250,
+          formats: const [],
+          returnImage: false,
+          reportEmptyFrames: true,
+          torchEnabled: false,
+          invertImage: false,
+          autoZoom: false,
+          initialZoom: null,
+        );
+        expect(
+          options.toMap()['reportEmptyFrames'],
+          speed == DetectionSpeed.normal ? isTrue : isNull,
+        );
+      }
+    });
+
     test('toMap includes camera resolution when provided', () {
       const options = StartOptions(
         cameraDirection: CameraFacing.back,

@@ -95,6 +95,7 @@ internal class MobileScannerTest {
     private fun MobileScanner.startWithDefaults(
         onStarted: () -> Unit,
         onError: (Exception) -> Unit,
+        reportEmptyFrames: Boolean = false,
     ) {
         start(
             barcodeScannerOptions = null,
@@ -111,6 +112,7 @@ internal class MobileScannerTest {
             cameraResolutionWanted = null,
             invertImage = false,
             initialZoom = null,
+            reportEmptyFrames = reportEmptyFrames,
         )
     }
 
@@ -164,18 +166,22 @@ internal class MobileScannerTest {
         Mockito.verify(imageProxy, Mockito.times(1)).close()
     }
 
-    private fun assertInvertedFallbackReleasesFrame(fallbackTask: Task<List<Barcode>>) {
+    private fun assertInvertedFallbackReleasesFrame(fallbackTask: Task<List<Barcode>>, reportEmptyFrames: Boolean = false) {
         // The mocked scanner skips ML Kit initialization, which fromBitmap requires.
         MlKitContext.initializeIfNeeded(RuntimeEnvironment.getApplication())
         val barcodeScanner = Mockito.mock(BarcodeScanner::class.java)
         val inputImage = Mockito.mock(InputImage::class.java)
         val errors = mutableListOf<String>()
         val detections = mutableListOf<List<Map<String, Any?>>>()
+        @Suppress("UNCHECKED_CAST")
+        val provider = Mockito.mock(ListenableFuture::class.java) as ListenableFuture<ProcessCameraProvider>
         val mobileScanner = createMobileScanner(
             barcodeScanner,
+            cameraProviderFactory = { provider },
             onDetect = { barcodes, _, _, _ -> detections.add(barcodes) },
             onError = { errors.add(it) },
         ) { _, _ -> inputImage }
+        mobileScanner.startWithDefaults(onStarted = {}, onError = { throw it }, reportEmptyFrames = reportEmptyFrames)
         val imageProxy = createImage(2, 2)
         val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
 
@@ -193,7 +199,11 @@ internal class MobileScannerTest {
         assertTrue(processedImages.allValues[1].bitmapInternal!!.isRecycled)
         if (fallbackTask.isSuccessful) {
             assertTrue("Unexpected scanner errors: $errors", errors.isEmpty())
-            assertEquals(if (fallbackTask.result.isEmpty()) 0 else 1, detections.size)
+            if (fallbackTask.result.isEmpty() && !reportEmptyFrames) {
+                assertTrue(detections.isEmpty())
+            } else {
+                assertEquals(fallbackTask.result.size, detections.single().size)
+            }
         } else {
             assertTrue(detections.isEmpty())
             assertEquals(if (fallbackTask.isCanceled) 0 else 1, errors.size)
@@ -301,6 +311,14 @@ internal class MobileScannerTest {
     @Test
     fun captureOutput_closesImageProxyWhenNoBarcodeIsDetected() {
         assertInvertedFallbackReleasesFrame(Tasks.forResult(emptyList()))
+    }
+
+    @Test
+    fun captureOutput_reportsOneEmptyFrameOnlyAfterBothScansFindNothing() {
+        assertInvertedFallbackReleasesFrame(Tasks.forResult(emptyList()), reportEmptyFrames = true)
+        assertInvertedFallbackReleasesFrame(Tasks.forResult(listOf(createBarcodeInCenter())), reportEmptyFrames = true)
+        assertInvertedFallbackReleasesFrame(Tasks.forException(IllegalStateException("ML Kit failure")), reportEmptyFrames = true)
+        assertInvertedFallbackReleasesFrame(Tasks.forCanceled(), reportEmptyFrames = true)
     }
 
     @Test
